@@ -1,0 +1,19 @@
+# your personal settings and data: never commit
+config.yaml
+data/
+*.csv
+.smtp_app_password
+saved_cookies.json
+
+# environment / build
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+
+# local debugging leftovers
+dialog.html
+li_probe*.png
+*.png
+.DS_Store

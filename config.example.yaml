@@ -1,0 +1,114 @@
+# JobPilot config. Copy to config.yaml (jobpilot init) and fill in.
+
+resume_pdf: ~/path/to/resume.pdf
+
+profile:
+  first_name: ""
+  last_name: ""
+  email: ""
+  phone: ""                 # digits only, without country code
+  phone_country_code: "+91"
+  city: ""
+  state: ""
+  country: "India"
+  postal_code: ""
+  address: ""
+  timezone: "IST (UTC+5:30)"
+  linkedin_url: ""
+  github_url: ""
+  portfolio_url: ""
+  twitter_url: ""
+  current_company: ""
+  current_title: ""
+  years_experience: 0
+  experience_domains: []    # e.g. [3D, VFX, animation]: "years in <these>" questions get your total years
+  skill_years: {}           # e.g. {blender: 3, unreal engine: 1.5} for "years with X" questions
+  notice_period_days: 30
+  current_ctc: ""           # answered only when a form asks
+  expected_ctc: ""
+  salary_currency: "INR"
+  work_authorized: true     # authorised to work where you live
+  requires_sponsorship: false
+  willing_to_relocate: false
+  open_to_onsite: false
+  highest_education: ""
+  university: ""
+  field_of_study: ""
+  graduation_year: ""
+  english_level: "Professional working proficiency"
+  gender: "Decline to self-identify"
+  ethnicity: "Decline to self-identify"
+  veteran_status: "I am not a protected veteran"
+  disability_status: "I do not wish to answer"
+
+# Regex (case-insensitive) on the question -> fixed answer. Checked before everything else.
+answers:
+  "how did you hear": "LinkedIn"
+
+cover_letter:
+  use_ai: true
+  # used when Claude is off; {company} {title} and any profile field work
+  template: |
+    Hi {company} team,
+
+    I'd like to apply for the {title} role. My portfolio is at {portfolio_url}.
+
+    Thanks,
+    {first_name} {last_name}
+
+search:
+  keywords: ["software engineer"]        # a job title must contain every word of one phrase
+  skills: []                             # extra skills to recognise in resumes/job posts
+  bonus_keywords: []                     # +5 score each when present
+  exclude_title_keywords: ["principal", "director", "intern"]
+  exclude_description_keywords: []
+  exclude_companies: []
+  remote_only: true
+  # remote jobs whose location mentions none of these are dropped (empty list = keep all)
+  eligible_locations: [India, Worldwide, Anywhere, Global, Asia, APAC, Remote]
+  max_age_days: 14
+  min_score: 40                          # apply only to jobs scoring at least this
+
+sources:
+  remotive: true
+  remoteok: true
+  himalayas: true
+  arbeitnow: false
+  weworkremotely: true
+  jobicy: true
+  wellfound: false        # needs a Wellfound account (jobpilot signup wellfound)
+  linkedin:
+    enabled: true
+    easy_apply_only: true   # false = also apply on the company's own site
+    pages: 1                # keep low: many page loads can get the account signed out
+    locations: ["India", "Worldwide"]
+    fetch_descriptions: true
+    max_descriptions: 60
+  naukri:
+    enabled: true
+    pages: 2
+    work_from_home: true
+    locations: []
+  greenhouse: {companies: [gitlab, elastic, canonical, remotecom, mongodb, cloudflare, grafanalabs, vercel]}
+  lever: {companies: [toptal]}
+  ashby: {companies: [zapier, posthog, supabase, linear, deel]}
+
+apply:
+  mode: review            # review = fill everything, you click Submit; auto = submit complete forms
+  browser_channel: chrome # uses your installed Google Chrome with a separate JobPilot profile
+  delay_seconds: [25, 70] # pause between applications
+  daily_limits:           # per source; keep LinkedIn/Naukri modest to protect your accounts
+    linkedin: 15
+    naukri: 20
+    career: 40
+
+ai:
+  enabled: true
+  model: claude-opus-5-5
+
+email:
+  # Apply by email when a job post gives a company address (jobs@company.com).
+  # Personal mailboxes and addresses that don't match the company are never emailed.
+  auto_send: false
+  daily_limit: 15
+  smtp_user: ""            # your Gmail address; app password set with: jobpilot email-setup

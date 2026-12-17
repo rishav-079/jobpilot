@@ -1,0 +1,16 @@
+[project]
+name = "jobpilot"
+version = "0.1.0"
+description = "Find remote jobs and fill out applications (LinkedIn Easy Apply, Naukri, company career pages)"
+requires-python = ">=3.10"
+dependencies = ["requests", "pyyaml", "playwright", "pypdf", "rich", "beautifulsoup4", "lxml", "reportlab", "anthropic"]
+
+[project.scripts]
+jobpilot = "jobpilot.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["jobpilot*"]
