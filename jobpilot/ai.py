@@ -36,7 +36,8 @@ class AI:
             except Exception as e:  # no credentials
                 self.enabled = False
                 self.error = str(e)
-        profile = {k: v for k, v in cfg.get("profile", {}).items() if v not in ("", None)}
+        profile = {k: v for k, v in cfg.get("profile", {}).items()
+                   if v not in ("", None) and k != "expected_ctc_min"}   # your lowest pay stays private
         self.system = [{
             "type": "text",
             "text": (

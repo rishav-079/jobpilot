@@ -135,6 +135,8 @@ def is_logged_in(page: Page, site: str) -> bool:
     if site == "himalayas":
         page.goto("https://himalayas.app/companies/mercor/jobs/3d-generalist-ai-model-specialist", wait_until="domcontentloaded")
         page.wait_for_timeout(2500)
+        if "himalayas" not in page.title().lower():   # a human-check page isn't a sign-in
+            return False
         return not page.locator("a[href*='/signup/talent']").filter(has_text="Apply").count()
     if site == "weworkremotely":
         page.goto("https://weworkremotely.com/", wait_until="domcontentloaded")

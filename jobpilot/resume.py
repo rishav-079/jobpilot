@@ -17,8 +17,8 @@ pandas, numpy, scikit-learn, pytorch, tensorflow, keras, machine learning, deep 
 data analysis, data science, data engineering, etl, tableau, power bi, excel, statistics,
 figma, sketch, photoshop, illustrator, after effects, premiere, ui, ux, product design, prototyping,
 blender, maya, houdini, nuke, unreal engine, unity, cinema 4d, 3d animation, vfx, compositing, motion graphics,
-generative ai, stable diffusion, comfyui, video editing, davinci resolve, storyboarding,
-android, ios, flutter, react native, selenium, playwright, cypress, jest, pytest, qa,
+n8n, zapier, ai agents, workflow automation, playwright, generative ai, stable diffusion, comfyui, video editing, davinci resolve, storyboarding,
+android, ios, flutter, react native, selenium, cypress, jest, pytest, qa,
 agile, scrum, jira, product management, seo, content writing, marketing, sales
 """.replace("\n", " ").split(",") if s.strip()]
 

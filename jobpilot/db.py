@@ -23,15 +23,34 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(dedupe_key);
 """
 
+OUTCOMES = ["viewed", "rejected", "interview", "offer"]
 STATUSES = ["new", "shortlisted", "applied", "needs_review", "skipped", "failed", "external"]
 
 
 class DB:
     def __init__(self, path: Optional[Path] = None):
         path = path or (ensure_home() / "jobs.db")
-        self.conn = sqlite3.connect(path)
+        self.conn = sqlite3.connect(path, timeout=30)   # the daily run and a command may overlap
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(jobs)")}
+        for col in ("why", "outcome", "outcome_at"):   # added in 0.2; older trackers are upgraded in place
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
+        self.conn.commit()
+
+    def is_new(self, j: Job) -> bool:
+        """Not saved yet, and not the same job (company + title) already found on another site."""
+        return not self.conn.execute("SELECT 1 FROM jobs WHERE id=? OR (dedupe_key=? AND company<>'')",
+                                     (j.id, j.dedupe_key())).fetchone()
+
+    def set_outcome(self, job_id: str, outcome: str, when: str = "") -> None:
+        """What the company answered. A later "viewed" never overwrites an interview, offer or rejection."""
+        assert outcome in OUTCOMES, outcome
+        row = self.get(job_id)
+        if row and outcome == "viewed" and row["outcome"] in ("rejected", "interview", "offer"):
+            return
+        self.update(job_id, outcome=outcome, outcome_at=when or datetime.now().isoformat(timespec="seconds"))
 
     # ---- writes -------------------------------------------------------
     def upsert_jobs(self, jobs: Iterable[Job]) -> int:
@@ -39,12 +58,7 @@ class DB:
         added = 0
         now = datetime.now().isoformat(timespec="seconds")
         for j in jobs:
-            if self.conn.execute("SELECT 1 FROM jobs WHERE id=?", (j.id,)).fetchone():
-                continue
-            if self.conn.execute(
-                "SELECT 1 FROM jobs WHERE dedupe_key=? AND status IN ('applied','skipped')",
-                (j.dedupe_key(),),
-            ).fetchone():
+            if not self.is_new(j):
                 continue
             self.conn.execute(
                 """INSERT INTO jobs (id, source, title, company, url, apply_url, location, remote,

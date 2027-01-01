@@ -99,7 +99,7 @@ COLLECT_JS = r"""
         kind: type === 'radio' ? 'radio' : 'checkgroup', name,
         label: contextLabel(el) || (aria !== optLabel ? aria : '') || optLabel,
         options: [], required: false, value: '' };
-      g.options.push({ label: optLabel, value: el.value, key: tag(el), checked: el.checked });
+      g.options.push({ label: optLabel, value: el.value, key: tag(el), checked: el.checked, row: rowText() });
       g.required = g.required || isRequired(el, g.label);
       if (el.checked) g.value = optLabel;
       continue;
@@ -119,6 +119,12 @@ COLLECT_JS = r"""
     out.push(f);
   }
   for (const g of Object.values(groups)) {
+    // Some forms give every option the question as its hidden label: then the visible text tells them apart.
+    if (g.options.length > 1 && new Set(g.options.map(o => o.label)).size === 1 &&
+        g.options.every(o => o.row) && new Set(g.options.map(o => o.row)).size === g.options.length) {
+      for (const o of g.options) o.label = o.row;
+      g.value = (g.options.find(o => o.checked) || { label: '' }).label;
+    }
     if (g.kind === 'checkgroup' && g.options.length === 1) {
       g.kind = 'checkbox'; g.key = g.options[0].key;
       g.label = g.options[0].label || g.label; g.value = g.options[0].checked ? 'checked' : '';
@@ -151,6 +157,7 @@ class Field:
 @dataclass
 class FillReport:
     filled: list[tuple[str, str]] = field(default_factory=list)
+    must_check: list[str] = field(default_factory=list)   # remembered answers that your profile can't confirm
     unresolved: list[str] = field(default_factory=list)
     unresolved_required: list[str] = field(default_factory=list)
 
@@ -171,7 +178,9 @@ class Answerer:
         self.ai = ai
         self.job = job
         self.cover_letter = cover_letter
-        self.custom = cfg.get("answers") or {}
+        # answers you gave for one job only come first and are never used for another job
+        only_here = (cfg.get("job_answers") or {}).get(job.id) if job else None
+        self.custom = {**(only_here or {}), **(cfg.get("answers") or {})}
 
     def _get(self, key, default=""):
         v = self.p.get(key)
@@ -179,6 +188,17 @@ class Answerer:
 
     FOREIGN_RX = (r"\b(united states|u\.?s\.?a?\.?|america|canada|united kingdom|u\.?k\.?|britain|england|"
                   r"europe(an)?|e\.?u\.?|eea|germany|france|italy|spain|netherlands|ireland|australia|singapore|uae)\b")
+
+    ABROAD_RX = FOREIGN_RX[:-3] + (r"|united arab emirates|dubai|abu dhabi|qatar|doha|saudi|riyadh|oman|muscat|kuwait|bahrain|malaysia|"
+                                   r"indonesia|philippines|vietnam|japan|china|hong kong|nepal|bangladesh|sri lanka|pakistan|"
+                                   r"africa|nigeria|kenya|new zealand|poland|brazil|mexico)\b")
+    INDIAN_PLACES_RX = (r"\b(mumbai|navi mumbai|thane|pune|nagpur|nashik|bengaluru|bangalore|mysuru|mysore|mangalore|hyderabad|secunderabad|"
+                        r"chennai|coimbatore|madurai|kochi|cochin|thrissur|kozhikode|trivandrum|thiruvananthapuram|delhi|ncr|noida|"
+                        r"gurgaon|gurugram|faridabad|ghaziabad|chandigarh|mohali|zirakpur|panchkula|ludhiana|jalandhar|amritsar|jaipur|"
+                        r"jodhpur|udaipur|kota|ahmedabad|surat|vadodara|baroda|rajkot|gandhinagar|indore|bhopal|raipur|lucknow|kanpur|"
+                        r"varanasi|agra|dehradun|patna|ranchi|kolkata|howrah|bhubaneswar|guwahati|visakhapatnam|vijayawada|goa|"
+                        r"maharashtra|karnataka|telangana|tamil nadu|kerala|haryana|punjab|rajasthan|gujarat|madhya pradesh|"
+                        r"uttar pradesh|uttarakhand|bihar|jharkhand|west bengal|odisha|assam|andhra pradesh|chhattisgarh)\b")
 
     def _foreign_job(self, question: str = "") -> bool:
         """Job or question about a country other than yours: work-permit questions are left for you."""
@@ -190,6 +210,10 @@ class Answerer:
         home = str(self.p.get("country", "India")).lower()
         if home in loc:
             return False
+        where = (self.job.location or "").lower()
+        if home == "india" and not re.search(self.ABROAD_RX, where):   # "Mumbai" alone is an Indian job too
+            if re.search(self.INDIAN_PLACES_RX, where) or "naukri" in f"{self.job.source} {self.job.url}".lower():
+                return False
         return not re.fullmatch(r"\W*(remote|anywhere|worldwide|global|apac|asia)?\W*(remote|anywhere|worldwide|global)?\W*", loc.replace(self.job.title.lower(), ""))
 
     def rule_answer(self, q: str, kind: str) -> Optional[str]:
@@ -232,9 +256,10 @@ class Answerer:
             (r"current (company|employer|organi[sz]ation)|most recent (company|employer)|company name|where are you (currently )?employed|currently employed|last employed", p("current_company")),
             (r"current (job )?(title|role|designation|position)|job title|designation", p("current_title")),
             (r"total (years|experience)|years of (professional |work |relevant |total )?experience( do you have)?\??$|experience \(years\)|work experience", p("years_experience")),
-            (r"notice period|how soon can you join|joining time", self._notice(kind)),
-            (r"current (ctc|salary|compensation|annual)|present salary", self._salary("current", q, kind)),
-            (r"expected (ctc|salary|compensation)|(ctc|salary|compensation|pay) expectations?|desired (salary|compensation|pay)|compensation expectation|salary requirement|pay expectation",
+            (r"how soon .{0,20}(join|start)|(when|by when) (can|could) you (join|start)", self._notice("number" if kind == "number" else "select")),
+            (r"notice period|joining time", self._notice(kind)),
+            (r"current (ctc|salary|compensation|annual)|(current|last drawn|present).{0,30}(salary|ctc|compensation|pay\b)|present salary|^c?\.? ?ctc\b|(what is|what's) your (monthly|annual|yearly)? ?(salary|ctc)\b(?! expect)", self._salary("current", q, kind)),
+            (r"^e\.? ?ctc\b|expected (monthly |annual |yearly )?(ctc|salary|compensation)|(ctc|salary|compensation|pay) expectations?|desired (salary|compensation|pay)|compensation expectation|salary requirement|pay expectation",
              self._salary("expected", q, kind)),
             (r"sponsor|visa", None if self._foreign_job(ql) else _yn(p("requires_sponsorship", False))),
             (r"authori[sz]ed to work|legally (authori[sz]ed|eligible|able)|right to work|work permit|eligible to work",
@@ -242,7 +267,7 @@ class Answerer:
             (r"relocat", _yn(p("willing_to_relocate", False))),
             (r"remote|work from home|wfh|distributed team", "Yes"),
             (r"time ?zone", p("timezone")),
-            (r"hybrid|on-?site|in office|commute", _yn(p("open_to_onsite", False))),
+            (r"hybrid|on-?site|in office|commut(e|ing)", _yn(p("open_to_onsite", False))),
             (r"gender|sex\b", p("gender", "Decline to self-identify")),
             (r"pronoun", p("pronouns", "")),
             (r"race|ethnic", p("ethnicity", "Decline to self-identify")),
@@ -268,7 +293,7 @@ class Answerer:
             (r"date of birth|\bdob\b|birth date", p("date_of_birth")),
             (r"age\b.*18|18 years|over 18|at least 18", "Yes"),
             (r"background check|drug (test|screen)", "Yes"),
-            (r"privacy|consent|agree|acknowledge|terms|certify|accurate|i understand|confirm", "Yes"),
+            (r"certify|accurate|acknowledge|i understand|confirm", "Yes"),
             (r"salary currency|currency", p("salary_currency", "INR")),
         ]
         for pat, val in rules:
@@ -287,25 +312,33 @@ class Answerer:
     def _salary(self, which: str, q: str, kind: str) -> Optional[str]:
         """INR figures for Indian forms; for foreign jobs a text answer in INR with a USD equivalent."""
         val = self.p.get("current_ctc" if which == "current" else "expected_ctc")
+        ql = q.lower()
+        paid_abroad = self._foreign_job(q) or bool(re.search(r"\busd\b|\$|dollar|\beur\b|€|gbp|£", f"{ql} {(self.job.salary if self.job else '').lower()}"))
+        if which == "expected" and paid_abroad and self.p.get("expected_ctc_abroad"):
+            val = self.p["expected_ctc_abroad"]   # never quote an Indian salary to a company that pays in dollars
         if not val:
             return None
         inr = int(val)
         lpa = inr / 100000
-        ql = q.lower()
+        rate = float((self.cfg.get("search") or {}).get("usd_inr") or 92)
         top = round(lpa) + 1 if which == "expected" else None
+        if re.search(r"month", ql):   # asked per month: never give the yearly figure
+            if re.search(r"in.?hand|take.?home|net\b", ql) or paid_abroad:
+                return None
+            return str(round(inr / 12)) if kind == "number" or re.search(r"number|digits|figure", ql) else f"{round(inr / 12)} per month"   # short: some boxes allow only 20 characters
         if re.search(r"lakh|lpa|\blacs?\b", ql):
             return f"{lpa:g}"
         usd_q = re.search(r"\busd\b|\$|dollar|\beur\b|€|gbp|£", ql)
-        usd = round(inr / 85 / 1000) * 1000
+        usd = round(inr / rate / 1000) * 1000
         if usd_q and re.search(r"\busd\b|\$|dollar", ql):
             return str(usd)                       # e.g. "current ctc in USD": never send rupees as dollars
-        if re.search(r"inr|₹|rupee|ctc", ql) or (not usd_q and not self._foreign_job(q)):
+        if re.search(r"inr|₹|rupee|ctc", ql) or (not usd_q and not paid_abroad):
             return str(inr)
         if kind == "number":
             return str(usd) if re.search(r"usd|\$|dollar", ql) else None
         if which == "current":
             return f"INR {lpa:g} LPA per year (about USD {usd:,})"
-        return f"INR {lpa:g}-{top} LPA per year (about USD {usd:,}-{round(top * 100000 / 85 / 1000) * 1000:,}), open to discussion"
+        return f"INR {lpa:g}-{top} LPA per year (about USD {usd:,}-{round(top * 100000 / rate / 1000) * 1000:,}), open to discussion"
 
     def _notice(self, kind: str) -> str:
         days = self.p.get("notice_period_days")
@@ -318,10 +351,29 @@ class Answerer:
             return "Immediate"
         return f"{days} days"           # dropdowns/radios: matched against options like "30 days" / "1 month"
 
+    # Legal choices are never made for you, whatever the config says.
+    TERMS_RX = re.compile(r"\bterms (and|&|of)|privacy|consent|\bi agree|(do|by).{0,12}you agree", re.I)   # you read and accept these yourself
+    LEGAL_RX = re.compile(r"arbitrat|jury|class action|non-?compete|non-?solicit|(sign|agree to).{0,30}(nda|non-?disclosure)"
+                          r"|ai (usage |use )?(policy|guidelines)|use of ai\b|bond period|service bond", re.I)
+    IMMEDIATE_RX = re.compile(r"(start|join|available|joiner).{0,25}immediate|immediate.{0,25}(start|join|availab)|immediately available", re.I)
+
     def answer(self, f: Field) -> Optional[str]:
         q = f.label or f.name
-        if not q:
+        if not q or self.LEGAL_RX.search(q) or (f.kind in ("radio", "checkgroup", "select") and self.TERMS_RX.search(q)):
             return None
+        ans = self._answer(f, q)
+        opts = {re.sub(r"\W", "", o.lower()) for o in f.option_labels}
+        if ans and opts and opts <= {"yes", "no"} and ans.strip().lower() not in ("yes", "no"):
+            # "Do you have a portfolio you can share?" has only Yes/No, so a link is a yes. Anything else is left for you.
+            return "Yes" if re.match(r"https?://", ans) and re.search(r"have|attach|share|link|provide", q, re.I) else None
+        return ans
+
+    def _answer(self, f: Field, q: str) -> Optional[str]:
+        days = self.p.get("notice_period_days")
+        if self.IMMEDIATE_RX.search(q) and days not in (None, ""):
+            if f.option_labels or f.kind in ("radio", "select", "combobox"):
+                return "Yes" if int(days) <= 7 else "No"
+            return "Yes" if int(days) <= 7 else f"No, I have a {int(days)}-day notice period"
         for pat, val in self.custom.items():
             try:
                 if re.search(pat, q, re.I):
@@ -402,13 +454,54 @@ class Filler:
         self.answerer = answerer
         self.resume_path = resume_path
         self.cover_letter_path = cover_letter_path
+        self.resume_attached = False
+        self.sending = False   # True when JobPilot will press Submit itself: old answers a site remembered are then checked
+
+    CONTACT_RX = re.compile(r"e-?mail|phone|mobile|country code|first name|last name|full name|^name|city|location|resume|\bcv\b", re.I)
+
+    def with_ai_portfolio(self, ans: str, one_link: bool = False) -> str:
+        """AI roles see the AI portfolio first, next to the main one."""
+        prof, title = self.answerer.p, (self.answerer.job.title if self.answerer.job else "")
+        if ans == prof.get("portfolio_url") and prof.get("ai_portfolio_url") and re.search(r"\bai\b|genai|generative|creative tech|automation", title, re.I):
+            return prof["ai_portfolio_url"] if one_link else f"AI work: {prof['ai_portfolio_url']}  3D work: {ans}"
+        return ans
+
+    def _check_remembered(self, page: Page, f: Field):
+        """A site filled in an answer from an earlier application. Keep it only if it matches your profile."""
+        ans = self.answerer.answer(f)
+        if f.kind in ("radio", "checkgroup", "select"):
+            want = pick_option(ans, f.option_labels) if ans else None
+            if want == f.value:
+                return None
+            if want and f.kind != "select":
+                self._click_choice(page, next(o["key"] for o in f.options if o["label"] == want))
+                return True
+            if want:   # correct an old dropdown answer, and only count it once the page shows the new one
+                box = _loc(page, f.key)
+                box.select_option(label=want)
+                return box.evaluate("e => e.options[e.selectedIndex].text.trim()") == want
+            return False
+        if ans and f.kind in ("input", "text", "textarea", "url"):   # the same text a first fill would give, so it isn't undone here
+            ans = self.with_ai_portfolio(ans, one_link=_loc(page, f.key).get_attribute("type") == "url")
+        if ans and ans.strip() == f.value.strip():
+            return None
+        if ans and f.kind in ("input", "text", "number", "textarea", "url"):
+            _loc(page, f.key).fill(ans)
+            return True
+        return False
 
     def fill(self, page: Page, root: str = "body") -> FillReport:
         rep = FillReport()
-        for f in collect(page, root):
+        fields = collect(page, root)
+        for f in fields:
             label = f.label or f.name or f.kind
             try:
-                done = self._fill_one(page, f)
+                if self.sending and f.value and f.kind not in ("file", "checkbox") and not self.CONTACT_RX.search(f.label or f.name):
+                    done = self._check_remembered(page, f)
+                    if done is False:
+                        rep.must_check.append(f"{label} (the site filled in: {f.value})")
+                else:
+                    done = self._fill_one(page, f)
             except Exception as e:  # keep going; one odd widget shouldn't stop the form
                 done = False
                 label += f" (error: {type(e).__name__})"
@@ -416,14 +509,20 @@ class Filler:
                 rep.filled.append((label, f.kind))
             elif done is False:
                 rep.unresolved.append(label)
-                if f.required:
+                if f.required or Answerer.TERMS_RX.search(label) or Answerer.LEGAL_RX.search(label):   # stops auto-submit
                     rep.unresolved_required.append(label)
+                if Answerer.TERMS_RX.search(label) or Answerer.LEGAL_RX.search(label):
+                    rep.must_check.append(label)
+        if any(f.kind == "file" for f in fields) and not self.resume_attached:   # never send an application without the resume
+            rep.unresolved.append("Resume (not attached)")
+            rep.unresolved_required.append("Resume (not attached)")
         return rep
 
     def _fill_one(self, page: Page, f: Field):
         """True = filled, None = nothing to do, False = couldn't answer."""
         if f.kind == "file":
             if f.value:
+                self.resume_attached = True
                 return None
             q = (f.label + " " + f.name).lower()
             if re.search(r"autofill|auto-fill|parse", q):
@@ -434,18 +533,23 @@ class Filler:
                     return None if not f.required else False
                 if f.accept and ".txt" not in f.accept and "text" not in f.accept:
                     return None if not f.required else False
-            elif re.search(r"resume|cv|attach|upload|document", q) or not q.strip():
+            elif re.search(r"resume|\bcv\b|attach|upload|document|(choose|select|browse).{0,12}file", q) or not q.strip():
                 path = self.resume_path
             else:
                 return None if not f.required else False
             _loc(page, f.key).set_input_files(path)
             page.wait_for_timeout(800)
+            if path == self.resume_path:
+                self.resume_attached = True
             return True
 
         if f.kind in ("radio", "checkgroup"):
-            if f.value:
-                return None
             ans = self.answerer.answer(f)
+            if f.value:
+                # Sites remember answers from older applications. Keep them, except ones that would be untrue now.
+                want = pick_option(ans, f.option_labels) if ans else None
+                if not want or want == f.value or not re.search(r"immediate|notice|sponsor|visa", f.label, re.I):
+                    return None
             opt = pick_option(ans, f.option_labels) if ans else None
             if opt is None and ans and self.answerer.ai and self.answerer.ai.enabled:
                 opt = pick_option(self.answerer.ai.answer(f.label, "select", f.option_labels, self.answerer.job) or "",
@@ -460,6 +564,8 @@ class Filler:
             if f.value:
                 return None
             ql = f.label.lower()
+            if Answerer.LEGAL_RX.search(ql) or Answerer.TERMS_RX.search(ql):
+                return False   # only you can accept terms
             if f.required or re.search(r"agree|consent|acknowledge|terms|privacy|certify|confirm", ql):
                 if re.search(r"follow|newsletter|marketing|subscribe|updates about", ql) and not f.required:
                     return None
@@ -482,6 +588,8 @@ class Filler:
         if ans is None or ans == "":
             return None if not f.required else False
         el = _loc(page, f.key)
+        if f.kind in ("input", "textarea", "text", "url"):
+            ans = self.with_ai_portfolio(ans, one_link=(el.get_attribute("type") or "text") == "url")
         if f.kind == "select":
             opt = pick_option(ans, f.option_labels)
             if opt is None and self.answerer.ai and self.answerer.ai.enabled:

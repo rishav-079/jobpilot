@@ -12,13 +12,14 @@ from rich.console import Console
 from rich.table import Table
 
 from jobpilot import config as C
-from jobpilot.db import DB, row_to_job, STATUSES
+from jobpilot.db import DB, row_to_job, OUTCOMES, STATUSES
 from jobpilot.models import Job
-from jobpilot.sources.base import is_excluded, location_ok
+from jobpilot.sources.base import is_excluded
 
 console = Console()
 SITE_SOURCES = {"linkedin", "naukri"}
-ALL_SOURCES = ["remotive", "remoteok", "himalayas", "arbeitnow", "weworkremotely", "jobicy", "wellfound", "greenhouse", "lever", "ashby", "linkedin", "naukri"]
+ALL_SOURCES = ["remotive", "remoteok", "himalayas", "arbeitnow", "weworkremotely", "jobicy", "wellfound", "workingnomads", "hackernews",
+               "greenhouse", "lever", "ashby", "linkedin-public", "linkedin", "naukri"]
 
 
 def cmd_signup(args):
@@ -43,6 +44,7 @@ def cmd_signup(args):
                 # No terminal to press Enter in: check in a background tab every 20 s (your tab is left alone).
                 console.print(f"  Waiting up to 15 min for you to sign in to {site}…")
                 checker, ok = b.ctx.new_page(), False
+                page.bring_to_front()   # keep the sign-in page in view, not the checking tab
                 for _ in range(45):
                     page.wait_for_timeout(20000)
                     if is_logged_in(checker, site):
@@ -105,6 +107,7 @@ def cmd_login(args):
         else:
             console.print("Waiting up to 15 min (checked every 20 s in a background tab)…")
             checker, ok = b.ctx.new_page(), False
+            page.bring_to_front()   # keep the sign-in page in view, not the checking tab
             for _ in range(45):
                 page.wait_for_timeout(20000)
                 if is_logged_in(checker, args.site):
@@ -119,97 +122,105 @@ def cmd_login(args):
 def _resume_skills(cfg):
     from jobpilot.resume import resume_text, find_skills
     text = resume_text(cfg["resume_pdf"]) if cfg.get("resume_pdf") else ""
+    data = C.HOME / "resume_data.yaml"
+    if data.exists():  # AI work lives in the data file, not the PDF
+        from jobpilot.resume_tailor import load, ai_lines
+        text += "\n" + ai_lines(load(data))
     return text, find_skills(text, cfg["search"].get("skills"))
 
 
 def cmd_search(args):
-    from jobpilot.sources import remote_boards, ats, linkedin
-    from jobpilot.matcher import score_job
+    from jobpilot import searcher
+    from jobpilot.sources import linkedin
     cfg = C.load_config()
     s, src = cfg["search"], cfg["sources"]
     if not s.get("keywords"):
         sys.exit("Set search.keywords in config.yaml first.")
-    wanted = args.sources.split(",") if args.sources else [k for k in ALL_SOURCES if _source_on(src.get(k))]
-    found: list[Job] = []
+    if args.rotate:
+        s["queries"] = searcher.rotate(s["keywords"], args.rotate)
+    wanted = args.sources.split(",") if args.sources else [k for k in ALL_SOURCES if searcher.source_on(src.get(k))]
+    unknown = [w for w in wanted if w not in ALL_SOURCES]
+    if unknown:
+        sys.exit(f"Unknown source(s): {', '.join(unknown)}. Choose from: {', '.join(ALL_SOURCES)}")
 
-    def run(name, fn):
-        try:
-            with console.status(f"Searching {name}…"):
-                jobs = fn()
-            console.print(f"  {name:<11} {len(jobs):>4} jobs")
-            found.extend(jobs)
-        except Exception as e:
-            console.print(f"  [red]{name} failed:[/] {e}")
+    def report(name, n, err):
+        console.print(f"  [red]{name} failed:[/] {err}" if err else f"  {name:<15} {n:>4} jobs")
 
-    simple = {"remotive": remote_boards.remotive, "remoteok": remote_boards.remoteok,
-              "himalayas": remote_boards.himalayas, "arbeitnow": remote_boards.arbeitnow,
-              "weworkremotely": remote_boards.weworkremotely, "jobicy": remote_boards.jobicy,
-              "wellfound": remote_boards.wellfound}
-    for name in wanted:
-        if name in simple:
-            run(name, lambda f=simple[name]: f(s))
-        elif name in ("greenhouse", "lever", "ashby"):
-            companies = (src.get(name) or {}).get("companies", []) if isinstance(src.get(name), dict) else (src.get(name) or [])
-            run(name, lambda n=name, c=companies: getattr(ats, n)(c, s))
-        elif name == "linkedin" and not s.get("remote_only", True):
-            run(name, lambda: linkedin.search(s, src.get("linkedin") or {}))
-    # LinkedIn's public search ignores the Remote filter, so remote-only LinkedIn
-    # searches (and Naukri) run in the signed-in JobPilot browser.
-    li_browser = "linkedin" in wanted and s.get("remote_only", True)
-    if li_browser or "naukri" in wanted:
+    found, _ = searcher.collect(searcher.api_tasks(cfg, wanted, s), report)
+    if "linkedin" in wanted or "naukri" in wanted:   # these two need the signed-in JobPilot browser
         from jobpilot.browser import Browser, is_logged_in
         from jobpilot.sources import naukri
         with Browser(cfg) as b:
-            if li_browser:
-                if is_logged_in(b.page(), "linkedin"):
-                    run("linkedin", lambda: linkedin.search_signed_in(b, s, src.get("linkedin") or {}))
-                else:
+            for name, fn in (("linkedin", lambda: linkedin.search_signed_in(b, s, src.get("linkedin") or {})),
+                             ("naukri", lambda: naukri.search(b, s, src.get("naukri") or {}))):
+                if name not in wanted:
+                    continue
+                if name == "linkedin" and not is_logged_in(b.page(), "linkedin"):
                     console.print("  [yellow]linkedin    skipped: sign in first (jobpilot login linkedin)[/]")
-            if "naukri" in wanted:
-                run("naukri", lambda: naukri.search(b, s, src.get("naukri") or {}))
-
-    from jobpilot.scam import red_flags, lookalike_domain
+                    continue
+                more, _ = searcher.collect_one(name, fn, report)
+                found += more
     text, skills = _resume_skills(cfg)
-    kept, scams = [], []
-    for j in found:
-        flags = red_flags(j) + (["look-alike company domain"] if lookalike_domain(j.apply_url or j.url, j.company) else [])
-        if flags:
-            scams.append((j, flags))
-            continue
-        if is_excluded(j.title, s.get("exclude_title_keywords")):
-            continue
-        if any(x.lower() in j.company.lower() for x in s.get("exclude_companies") or []):
-            continue
-        if not location_ok(j.location, s.get("eligible_locations")):
-            continue
-        j.score = score_job(j, skills, s)
-        kept.append(j)
-    board = [j for j in kept if j.source in ("himalayas", "weworkremotely", "jobicy", "remotive", "remoteok")]
-    if board:
-        from jobpilot.models import detect_ats
-        from jobpilot.sources.resolve import find_original
-        with console.status(f"Finding {len(board)} board job(s) on the companies' own application pages…"):
-            for j in board:
-                u = find_original(j.company, j.title)
-                if u:
-                    j.apply_url, j.ats = u, detect_ats(u)
     db = DB()
-    added = db.upsert_jobs(kept)
-    if scams:
-        console.print(f"[red]Dropped {len(scams)} job(s) with scam red flags:[/]")
-        for j, flags in scams[:15]:
+    res = searcher.store(cfg, db, found, skills)
+    if res["scams"]:
+        console.print(f"[red]Dropped {len(res['scams'])} job(s) with scam red flags:[/]")
+        for j, flags in res["scams"][:15]:
             console.print(f"  [red]✗[/] {j.company} — {j.title} ({j.source}): {', '.join(flags)}")
-    console.print(f"[green]{added} new job(s) saved[/] ({len(found)} found, duplicates/excluded dropped).")
-    if args.ai and added:
+    console.print(f"[green]{res['added']} new job(s) saved[/] ({len(found)} found, duplicates/excluded dropped).")
+    if args.ai and res["added"]:
         _ai_rank(cfg, db, text, limit=args.ai_limit)
 
 
-def _source_on(v) -> bool:
-    if isinstance(v, dict):
-        return v.get("enabled", True) and (bool(v.get("companies")) or "companies" not in v)
-    if isinstance(v, list):
-        return bool(v)
-    return bool(v)
+def cmd_daily(args):
+    from jobpilot import autopilot
+    h = autopilot.run(quiet=args.quiet)
+    if h and not h.get("ok"):
+        sys.exit(1)
+
+
+def cmd_schedule(args):
+    from jobpilot import autopilot
+    try:
+        console.print({"on": lambda: autopilot.schedule_on(args.at), "off": autopilot.schedule_off,
+                       "status": autopilot.schedule_status}[args.what]())
+    except (ValueError, RuntimeError) as e:
+        sys.exit(str(e))
+
+
+def cmd_ui(args):
+    from jobpilot import dashboard
+    dashboard.serve(C.load_config(), open_browser=not args.no_open, port=args.port)
+
+
+def cmd_reply(args):
+    db = DB()
+    r = db.get(args.id)
+    if not r:
+        sys.exit("No such job id.")
+    db.set_outcome(r["id"], args.outcome)
+    console.print(f"{r['company']}: {args.outcome}")
+
+
+def cmd_inbox_setup(args):
+    import getpass
+    from jobpilot import replies
+    console.print(f"JobPilot will read job replies in [bold]{args.account}[/]. It can't send, move or delete anything this way.\n"
+                  "1. Turn on 2-Step Verification for that Google account.\n"
+                  "2. Create an app password at https://myaccount.google.com/apppasswords (name it JobPilot).\n"
+                  "3. Paste it below (it won't show while you type). You can revoke it on that page any time.")
+    pw = getpass.getpass("App password: ").strip()
+    if not pw:
+        sys.exit("Nothing entered; not saved.")
+    replies.save_password(args.account, pw)
+    try:
+        need = replies.apply_mails(DB(), replies.fetch(args.account))
+    except Exception as e:
+        replies._pw_file(args.account).unlink(missing_ok=True)
+        sys.exit(f"Gmail refused it, so nothing was saved: {e}")
+    console.print("[green]Connected.[/] " + (f"{len(need)} repl(ies) need you:" if need else "No interview invitations found."))
+    for n in need:
+        console.print(f"  {n['date']}  {n['company']}: {n['subject']}")
 
 
 def _ai_rank(cfg, db: DB, resume: str, limit: int):
@@ -315,7 +326,7 @@ def cmd_apply(args):
         sys.exit("Fix config.yaml first (jobpilot check).")
     ap = cfg["apply"]
     auto = args.auto_submit or ap.get("mode") == "auto"
-    sites.UNATTENDED = auto
+    sites.UNATTENDED = auto and not args.watch
     db = DB()
     if args.ids:
         rows = [db.get(i) for i in args.ids]
@@ -344,6 +355,8 @@ def cmd_apply(args):
 
     with Browser(cfg) as b:
         page = b.page()
+        if args.watch or (not auto and not sys.stdin.isatty()):
+            sites.WATCH = b.ctx   # started from the dashboard: notice your Submit instead of waiting for Enter
         for i, r in enumerate(rows):
             job = row_to_job(r)
             kind = job.ats if job.ats in ("linkedin", "naukri") else "career"
@@ -368,6 +381,10 @@ def cmd_apply(args):
                 checked_login.add(kind)
 
             console.rule(f"[{i + 1}/{len(rows)}] {job.title} — {job.company} ({job.source})")
+            if kind == "linkedin" and not job.description:
+                job.description = sites.linkedin_description(page, job)
+                if job.description:
+                    db.update(job.id, description=job.description)
             cover_cache: dict = {}
 
             def cover_text(job=job, cache=cover_cache):
@@ -642,6 +659,7 @@ def main(argv=None):
 
     p = sub.add_parser("search", help="find jobs on all enabled sources")
     p.add_argument("--sources", help=f"comma list from: {','.join(ALL_SOURCES)}")
+    p.add_argument("--rotate", type=int, default=0, metavar="N", help="use only N keywords, a different set each day")
     p.add_argument("--ai", action="store_true", help="also rank new jobs with Claude")
     p.add_argument("--ai-limit", type=int, default=40)
     p.set_defaults(fn=cmd_search)
@@ -668,6 +686,7 @@ def main(argv=None):
     p.add_argument("--min-score", type=float)
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--auto-submit", action="store_true", help="submit complete forms without review")
+    p.add_argument("--watch", action="store_true", help="with --auto-submit: if a form needs you, keep the window open until you finish it")
     p.add_argument("-y", "--yes", action="store_true", help="start without the Start? prompt (review mode still asks per job)")
     p.set_defaults(fn=cmd_apply)
 
@@ -675,6 +694,34 @@ def main(argv=None):
     p.add_argument("status", choices=STATUSES)
     p.add_argument("ids", nargs="+")
     p.set_defaults(fn=cmd_mark)
+
+    p = sub.add_parser("ui", help="open the dashboard: today's jobs, replies and buttons")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-open", action="store_true", help="don't open the browser")
+    p.set_defaults(fn=cmd_ui)
+
+    p = sub.add_parser("daily", help="the full daily run: search, rank, check replies, update the dashboard")
+    p.add_argument("--quiet", action="store_true", help="no notification")
+    p.set_defaults(fn=cmd_daily)
+
+    p = sub.add_parser("schedule", help="run JobPilot by itself every day")
+    p.add_argument("what", choices=["on", "off", "status"])
+    p.add_argument("--at", default="09:30", help="time as HH:MM (default 09:30)")
+    p.set_defaults(fn=cmd_schedule)
+
+    p = sub.add_parser("reply", help="record what a company answered")
+    p.add_argument("id")
+    p.add_argument("outcome", choices=OUTCOMES)
+    p.set_defaults(fn=cmd_reply)
+
+    p = sub.add_parser("inbox-setup", help="let JobPilot spot interview invitations in a Gmail inbox (read-only)")
+    p.add_argument("account")
+    p.set_defaults(fn=cmd_inbox_setup)
+
+    from jobpilot import private_hook
+    for m in private_hook.load():
+        if hasattr(m, "register"):
+            m.register(sub)
 
     sub.add_parser("stats", help="counts by source and status").set_defaults(fn=cmd_stats)
 
