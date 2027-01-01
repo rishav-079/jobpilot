@@ -7,7 +7,7 @@ import re
 from urllib.parse import quote
 
 from jobpilot.models import Job
-from jobpilot.sources.base import strip_html
+from jobpilot.sources.base import queries, strip_html
 
 
 def _slug(s: str) -> str:
@@ -28,9 +28,10 @@ def search(browser, search_cfg: dict, nk_cfg: dict) -> list[Job]:
     page.on("response", on_response)
     jobs: dict[str, Job] = {}
     pages = int(nk_cfg.get("pages", 2))
-    wfh = bool(search_cfg.get("remote_only", True) or nk_cfg.get("work_from_home", True))
+    onsite = bool(nk_cfg.get("onsite"))   # office jobs across India as well as remote ones
+    wfh = not onsite and bool(search_cfg.get("remote_only", True) or nk_cfg.get("work_from_home", True))
     try:
-        for kw in search_cfg["keywords"]:
+        for kw in queries(search_cfg):
             for loc in (nk_cfg.get("locations") or [""]):
                 for p in range(1, pages + 1):
                     slug = f"{_slug(kw)}-jobs" + (f"-in-{_slug(loc)}" if loc else "") + (f"-{p}" if p > 1 else "")
@@ -49,7 +50,7 @@ def search(browser, search_cfg: dict, nk_cfg: dict) -> list[Job]:
                     found = 0
                     for payload in captured:
                         for d in payload.get("jobDetails", []):
-                            j = _to_job(d) if (wfh or re.search(r"remote|work from home|wfh", str(d), re.I)) else None
+                            j = _to_job(d, wfh) if (wfh or onsite or re.search(r"remote|work from home|wfh", str(d), re.I)) else None
                             if j:
                                 jobs[j.id] = j
                                 found += 1
@@ -60,7 +61,7 @@ def search(browser, search_cfg: dict, nk_cfg: dict) -> list[Job]:
     return list(jobs.values())
 
 
-def _to_job(d: dict) -> Job | None:
+def _to_job(d: dict, wfh: bool = True) -> Job | None:
     jd = d.get("jdURL") or ""
     if not jd:
         return None
@@ -68,7 +69,7 @@ def _to_job(d: dict) -> Job | None:
     ph = {p.get("type"): p.get("label", "") for p in d.get("placeholders", [])}
     loc = ph.get("location", "")
     return Job(source="naukri", title=d.get("title", ""), company=d.get("companyName", ""), url=url,
-               location=loc, remote=True,  # searched with the work-from-home filter
+               location=loc, remote=wfh or bool(re.search(r"remote|work from home|hybrid", loc, re.I)),
                description=strip_html(d.get("jobDescription", "")) + f"\nSkills: {d.get('tagsAndSkills', '')}"
                + f"\nExperience: {ph.get('experience', '')}",
                posted_at=str(d.get("createdDate", "")), salary=ph.get("salary", ""),

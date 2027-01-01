@@ -28,6 +28,37 @@ jobpilot signup wellfound      # opens sign-up pages with your details filled in
 Optional, for smarter answers, cover letters and fit ranking with Claude:
 `ant auth login` (or set `ANTHROPIC_API_KEY`). Without it, everything still works with rule-based answers.
 
+## Let it run by itself
+
+```bash
+jobpilot schedule on --at 09:30      # every day: search, remove closed jobs, check replies, write a report
+jobpilot ui                          # your daily page: best jobs, replies, and buttons to fill in each form
+jobpilot inbox-setup you@gmail.com   # optional: spot interview invites and rejections in Gmail (read-only)
+jobpilot schedule status             # is it on, and did the last run work?
+```
+
+A normal day takes about ten minutes:
+
+1. Open `jobpilot ui`. Answer anything under **Answer these first**.
+2. Press **Fill the form** on the jobs you like. Chrome opens with the answers filled in.
+3. Check the answers and press Submit there. JobPilot saves the job as applied when it sees the confirmation page.
+
+If one site is down, the others still run, and the page says what failed. The tracker is backed up before every run.
+The daily run never submits anything unless you set `autopilot.submit: true`, and even then only complete forms on
+company career pages, up to `submit_per_day`.
+
+**If something goes wrong**
+
+| What you see | What to do |
+|---|---|
+| "not working: linkedin-public" | LinkedIn asked for a break. Nothing to do; it tries again the next day. |
+| A "verify you are human" page | Complete it yourself in that Chrome window. |
+| "not signed in" | `jobpilot login linkedin` (or `naukri`) |
+| "already open" | Close the other JobPilot Chrome window. |
+| Lost or broken tracker | Copy the newest file from `data/backups/` over `data/jobs.db`. |
+
+Your own private add-ons go in `private/`, which git ignores.
+
 ## Daily use
 
 ```bash
@@ -62,7 +93,8 @@ jobpilot email --min-score 50  # draft emails to jobs that list a company addres
 
 | Source | Login | Notes |
 |---|---|---|
-| Himalayas, Remotive, RemoteOK, Arbeitnow, Jobicy, We Work Remotely | no | remote job boards |
+| Himalayas, Remotive, RemoteOK, Arbeitnow, Jobicy, We Work Remotely, Working Nomads | no | remote job boards |
+| Hacker News "Who is hiring?" | no | posted by the teams themselves, every month |
 | Wellfound | yes | startup jobs; writes a tailored "why this company" note |
 | Greenhouse / Lever / Ashby | no | company career pages; list companies in `sources.*.companies` |
 | LinkedIn | search: no · apply: yes | remote + Easy Apply filters; non-Easy-Apply jobs are marked `external` |

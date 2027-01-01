@@ -49,6 +49,10 @@ def _lower_first(s: str) -> str:
     return s[:1].lower() + s[1:] if s[:2] != s[:2].upper() else s
 
 
+_CASE = {"generative ai": "Generative AI", "ai agents": "AI agents", "llm": "LLMs", "n8n": "n8n", "comfyui": "ComfyUI",
+         "metahuman": "MetaHuman", "3dequalizer": "3DEqualizer"}
+
+
 def cover_letter(job: Job, profile: dict, resume: str) -> str:
     name = f"{profile.get('first_name', '')} {profile.get('last_name', '')}".strip()
     skills = matched_skills(job, resume)
@@ -62,7 +66,7 @@ def cover_letter(job: Job, profile: dict, resume: str) -> str:
     if bullets:
         lines += ["", "Work most relevant to this role:"] + [f"- {b.rstrip('.')}." for b in bullets]
     if skills:
-        lines += ["", "Tools I'd bring to it: " + ", ".join(s if s.isupper() else s.title() if len(s) > 4 else s.upper()
+        lines += ["", "Tools I'd bring to it: " + ", ".join(_CASE[s] if s in _CASE else s if s.isupper() else s.title() if len(s) > 4 else s.upper()
                                                          for s in skills) + "."]
     lines += ["", f"Portfolio and demo reel: {profile.get('portfolio_url', '')}", "", "Thanks,", name]
     return "\n".join(lines)

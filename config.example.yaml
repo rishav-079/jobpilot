@@ -17,6 +17,7 @@ profile:
   linkedin_url: ""
   github_url: ""
   portfolio_url: ""
+  ai_portfolio_url: ""      # optional second portfolio, added for AI roles
   twitter_url: ""
   current_company: ""
   current_title: ""
@@ -26,6 +27,7 @@ profile:
   notice_period_days: 30
   current_ctc: ""           # answered only when a form asks
   expected_ctc: ""
+  expected_ctc_abroad: ""   # yearly, in your own currency: used for foreign companies and jobs paid in $/€/£
   salary_currency: "INR"
   work_authorized: true     # authorised to work where you live
   requires_sponsorship: false
@@ -44,6 +46,9 @@ profile:
 # Regex (case-insensitive) on the question -> fixed answer. Checked before everything else.
 answers:
   "how did you hear": "LinkedIn"
+
+# Answers for one job only, by JobPilot's job id (shown by `jobpilot list`)
+job_answers: {}
 
 cover_letter:
   use_ai: true
@@ -68,6 +73,9 @@ search:
   eligible_locations: [India, Worldwide, Anywhere, Global, Asia, APAC, Remote]
   max_age_days: 14
   min_score: 40                          # apply only to jobs scoring at least this
+  target_lpa: 0                          # pay goal in lakh a year; jobs that reach it move up (0 = off)
+  min_lpa: 0                             # jobs that say they pay less move down (0 = off)
+  usd_inr: 92                            # dollar rate used to compare pay
 
 sources:
   remotive: true
@@ -76,6 +84,8 @@ sources:
   arbeitnow: false
   weworkremotely: true
   jobicy: true
+  workingnomads: true
+  hackernews: true        # the monthly "Who is hiring?" thread
   wellfound: false        # needs a Wellfound account (jobpilot signup wellfound)
   linkedin:
     enabled: true
@@ -102,6 +112,14 @@ apply:
     naukri: 20
     career: 40
 
+autopilot:                # the daily run: jobpilot schedule on
+  keywords_per_day: 10    # a different set every day, so every keyword gets a turn
+  max_age_days: 14
+  linkedin_public: true   # LinkedIn's public pages only, never your account
+  submit: false           # true = send complete forms on company career pages by itself
+  submit_per_day: 5
+  submit_min_score: 75
+
 ai:
   enabled: true
   model: claude-opus-5-5
@@ -111,4 +129,5 @@ email:
   # Personal mailboxes and addresses that don't match the company are never emailed.
   auto_send: false
   daily_limit: 15
+  inboxes: []              # Gmail addresses to check for replies (read-only): jobpilot inbox-setup you@gmail.com
   smtp_user: ""            # your Gmail address; app password set with: jobpilot email-setup

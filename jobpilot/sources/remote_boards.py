@@ -1,33 +1,34 @@
 """Public remote-job boards with free JSON APIs (no login needed)."""
 from __future__ import annotations
 
+import re
+
 from jobpilot.models import Job
-from jobpilot.sources.base import get, strip_html, title_matches, too_old
+from jobpilot.sources.base import get, queries, strip_html, title_matches, too_old
 
 
 def remotive(search: dict) -> list[Job]:
+    r = get("https://remotive.com/api/remote-jobs")   # the feed is small: one request covers every keyword
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
     jobs: dict[str, Job] = {}
-    for kw in search["keywords"]:
-        r = get("https://remotive.com/api/remote-jobs", params={"search": kw, "limit": 100})
-        if r.status_code != 200:
+    for d in r.json().get("jobs", []):
+        if not title_matches(d["title"], search["keywords"]):
             continue
-        for d in r.json().get("jobs", []):
-            if not title_matches(d["title"], search["keywords"]):
-                continue
-            if too_old(d.get("publication_date"), search.get("max_age_days")):
-                continue
-            j = Job(source="remotive", title=d["title"], company=d["company_name"], url=d["url"],
-                    location=d.get("candidate_required_location", ""), remote=True,
-                    description=strip_html(d.get("description", "")), posted_at=d.get("publication_date", ""),
-                    salary=d.get("salary", ""), tags=d.get("tags", []), external_id=str(d["id"]))
-            jobs[j.id] = j
+        if too_old(d.get("publication_date"), search.get("max_age_days")):
+            continue
+        j = Job(source="remotive", title=d["title"], company=d["company_name"], url=d["url"],
+                location=d.get("candidate_required_location", ""), remote=True,
+                description=strip_html(d.get("description", "")), posted_at=d.get("publication_date", ""),
+                salary=d.get("salary", ""), tags=d.get("tags", []), external_id=str(d["id"]))
+        jobs[j.id] = j
     return list(jobs.values())
 
 
 def remoteok(search: dict) -> list[Job]:
     r = get("https://remoteok.com/api")
     if r.status_code != 200:
-        return []
+        raise RuntimeError(f"HTTP {r.status_code}")
     out = []
     for d in r.json()[1:]:  # first element is a legal notice
         title = d.get("position", "")
@@ -47,7 +48,7 @@ def remoteok(search: dict) -> list[Job]:
 
 def himalayas(search: dict) -> list[Job]:
     out: dict[str, Job] = {}
-    for kw in search["keywords"]:
+    for kw in queries(search):
         r = get("https://himalayas.app/jobs/api/search", params={"q": kw, "sort": "recent"})
         if r.status_code != 200:
             continue
@@ -97,8 +98,8 @@ def weworkremotely(search: dict) -> list[Job]:
     import re
     from bs4 import BeautifulSoup
     out: dict[str, Job] = {}
-    for cat in ("remote-design-jobs", "all-other-remote-jobs"):
-        r = get(f"https://weworkremotely.com/categories/{cat}.rss")
+    for feed in ("categories/remote-design-jobs", "categories/all-other-remote-jobs", "remote-jobs"):
+        r = get(f"https://weworkremotely.com/{feed}.rss")
         if r.status_code != 200:
             continue
         for it in BeautifulSoup(r.text, "xml").find_all("item"):
@@ -180,3 +181,50 @@ def wellfound(search: dict) -> list[Job]:
                     salary=v.get("compensation", "") or "", external_id=str(v["id"]))
             out[j.id] = j
     return list(out.values())
+
+
+def workingnomads(search: dict) -> list[Job]:
+    r = get("https://www.workingnomads.com/api/exposed_jobs/")
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    out = []
+    for d in r.json():
+        if not title_matches(d.get("title", ""), search["keywords"]) or too_old(d.get("pub_date"), search.get("max_age_days")):
+            continue
+        out.append(Job(source="workingnomads", title=d["title"], company=d.get("company_name", ""), url=d["url"],
+                       location=d.get("location", "") or "Anywhere", remote=True,
+                       description=strip_html(d.get("description", "")), posted_at=d.get("pub_date", ""),
+                       tags=[t for t in (d.get("tags") or "").split(",") if t], external_id=d["url"]))
+    return out
+
+
+def hn_posts(months: int = 1) -> list[dict]:
+    """Top-level posts of Hacker News' monthly "Who is hiring?" thread: {id, text, date}."""
+    r = get("https://hn.algolia.com/api/v1/search_by_date", params={"tags": "story,author_whoishiring", "hitsPerPage": 12})
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    threads = [h for h in r.json()["hits"] if "who is hiring" in h["title"].lower()][:months]
+    out = []
+    for t in threads:
+        d = get(f"https://hn.algolia.com/api/v1/items/{t['objectID']}", timeout=40).json()
+        out += [{"id": str(c["id"]), "text": strip_html(c.get("text") or ""), "date": c.get("created_at", "")}
+                for c in d.get("children", []) if c.get("text")]
+    return out
+
+
+def hackernews(search: dict) -> list[Job]:
+    """Startups post one line like "Company | Role | Remote | $120k" and then a description."""
+    out = []
+    for p in hn_posts():
+        head, _, rest = p["text"].partition("\n")
+        parts = [x.strip() for x in head.split("|")]
+        role = next((x for x in parts[1:] if len(x) <= 90 and "://" not in x and title_matches(x, search["keywords"])), None)
+        if len(parts) < 3 or not role or not re.search(r"remote|india|bengaluru|bangalore", head, re.I):
+            continue
+        loc = next((x for x in parts[1:] if re.search(r"remote|india|bangalore|bengaluru", x, re.I)), "Remote")
+        url = f"https://news.ycombinator.com/item?id={p['id']}"
+        link = re.search(r"https?://[^\s)>\]]+", p["text"])
+        out.append(Job(source="hackernews", title=role[:120], company=re.sub(r"\(.*?\)", "", parts[0]).strip()[:60], url=url,
+                       apply_url=link.group(0).rstrip(".,") if link else url, location=loc[:80], remote="remote" in head.lower(),
+                       description=p["text"], posted_at=p["date"], external_id=p["id"]))
+    return out

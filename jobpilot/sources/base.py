@@ -15,16 +15,16 @@ _session = requests.Session()
 _session.headers.update({"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
 
 
-def get(url: str, params: dict | None = None, timeout: int = 25, **kw) -> requests.Response:
-    for attempt in range(3):
+def get(url: str, params: dict | None = None, timeout: int = 25, tries: int = 3, **kw) -> requests.Response:
+    for attempt in range(tries):
         try:
             r = _session.get(url, params=params, timeout=timeout, **kw)
-            if r.status_code == 429:
+            if r.status_code == 429 and attempt < tries - 1:
                 time.sleep(5 * (attempt + 1))
                 continue
             return r
         except requests.RequestException:
-            if attempt == 2:
+            if attempt == tries - 1:
                 raise
             time.sleep(2)
     return r
@@ -33,7 +33,7 @@ def get(url: str, params: dict | None = None, timeout: int = 25, **kw) -> reques
 def strip_html(s: str) -> str:
     if not s:
         return ""
-    s = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</h\d>", "\n", s)
+    s = re.sub(r"(?i)<br\s*/?>|</?p(?:\s[^>]*)?>|</li>|</h\d>", "\n", s)
     s = re.sub(r"<[^>]+>", " ", s)
     s = html.unescape(s)
     s = re.sub(r"[ \t\xa0]+", " ", s)
@@ -46,9 +46,14 @@ def title_matches(title: str, keywords: Iterable[str], extra: str = "") -> bool:
     hay = f"{title} {extra}".lower()
     for kw in keywords:
         words = [w for w in re.split(r"\W+", kw.lower()) if w]
-        if words and all(re.search(rf"\b{re.escape(w)}", hay) for w in words):
+        if words and all(re.search(rf"\b{re.escape(w)}" + (r"\b" if len(w) <= 3 else ""), hay) for w in words):
             return True
     return False
+
+
+def queries(search: dict) -> list[str]:
+    """Phrases to type into search boxes. The daily run uses a rotating slice so no site gets hundreds of requests."""
+    return search.get("queries") or search.get("keywords") or []
 
 
 def is_excluded(title: str, exclude: Iterable[str]) -> bool:
@@ -65,10 +70,14 @@ def parse_date(value) -> datetime | None:
             if v > 1e12:
                 v /= 1000
             return datetime.fromtimestamp(v, tz=timezone.utc)
-        s = str(value).replace("Z", "+00:00")
-        d = datetime.fromisoformat(s)
+        s = str(value).strip()
+        if re.match(r"[A-Z][a-z]{2}, ", s):   # RSS feeds: "Mon, 28 Dec 2026 10:00:00 +0000"
+            from email.utils import parsedate_to_datetime
+            d = parsedate_to_datetime(s)
+        else:
+            d = datetime.fromisoformat(s.replace("Z", "+00:00"))
         return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-    except (ValueError, OSError):
+    except (ValueError, OSError, TypeError, OverflowError):
         return None
 
 

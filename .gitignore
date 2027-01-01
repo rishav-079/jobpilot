@@ -2,7 +2,9 @@
 config.yaml
 data/
 *.csv
+private/
 .smtp_app_password
+.imap_*
 saved_cookies.json
 
 # environment / build
